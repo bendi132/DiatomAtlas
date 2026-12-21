@@ -682,7 +682,7 @@ on conflict (species_id) do nothing;
 -- ---------------------------------------------------------------------
 do $$
 declare
-  v_email text := 'IDE_IRD_AZ_ADMIN_EMAIL_CIMET@pelda.hu';   -- <-- ÍRD ÁT!
+  v_email text := 'horvath.bendeguz2013@gmail.com';  
   v_id uuid;
 begin
   select id into v_id from auth.users where lower(email) = lower(v_email);
