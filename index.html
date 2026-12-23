@@ -441,7 +441,11 @@ const CONFIG = {
   LARGE_MODEL_MB: 15,               // e fölött figyelmeztetés a betöltésnél
   STORAGE_LIMIT_BYTES: 1024 ** 3,   // Free csomag: 1 GB tárhely
   DB_LIMIT_BYTES: 500 * 1024 ** 2,  // Free csomag: 500 MB adatbázis
-  WARN_RATIO: 0.8                   // figyelmeztetés ennyi kihasználtság felett
+  WARN_RATIO: 0.8,                  // figyelmeztetés ennyi kihasználtság felett
+
+  // Tolerancia-szélesség besorolás küszöbei: [szűk felső határa, közepes felső határa].
+  // TÁJÉKOZTATÓ alapértékek – igény szerint módosíthatók. A szűk tolerancia = érzékeny faj.
+  TOL_CLASSES: { ph:[1, 2], conductivity:[200, 600], temperature:[5, 12], salinity:[5, 15] }
 };
 const IS_CONFIGURED = !/YOUR-/.test(CONFIG.SUPABASE_URL) && !/YOUR-/.test(CONFIG.SUPABASE_ANON_KEY);
 
@@ -491,6 +495,15 @@ const L = {
   scope:    { global:'Globális', europe:'Európai', hungary:'Magyarországi', other:'Egyéb' },
   refType:  { article:'Folyóiratcikk', book:'Könyv', checklist:'Fajlista', web:'Webes forrás', other:'Egyéb' }
 };
+const PARAMS = {
+  ph:           { label:'pH',             unit:'',      col:'ph',   step:'0.1' },
+  conductivity: { label:'Vezetőképesség', unit:'µS/cm', col:'cond', step:'1' },
+  temperature:  { label:'Hőmérséklet',    unit:'°C',    col:'temp', step:'0.5' },
+  salinity:     { label:'Sótartalom',     unit:'‰',     col:'sal',  step:'0.1' }
+};
+const TOL_L = { narrow:'Szűk tolerancia (érzékeny)', medium:'Közepes tolerancia', wide:'Széles tolerancia (toleráns)' };
+const tolClass = (key, w) => { if (w == null) return null; const t = CONFIG.TOL_CLASSES[key]; return w <= t[0] ? 'narrow' : w <= t[1] ? 'medium' : 'wide'; };
+const fnum = x => x == null ? '' : String(+x).replace('.', ',');
 const RARITY_ORDER = ['very_rare','rare','occasional','common','very_common'];
 const lab = (map, k) => map[k] ?? k;
 const statusBadge = s => html`<span class="badge ${s === 'verified' ? 'ok' : s === 'demo' ? 'warn' : 'cyan'}">${lab(L.status, s)}</span>`;
@@ -643,7 +656,7 @@ function friendlyError(e){
    Ha a SUPABASE_URL/ANON_KEY nincs kitöltve, ez a memóriabeli szimuláció fut ugyanazzal a
    felülettel, mint a Supabase kliens. A módosítások NEM mentődnek (oldalfrissítéskor elvesznek).  */
 function createDemoClient(){
-  const T = { genera:[], species:[], taxonomic_classifications:[], ecological_data:[], distribution_records:[],
+  const T = { genera:[], species:[], taxonomic_classifications:[], ecological_data:[], distribution_records:[], ecological_parameters:[],
               species_images:[], species_3d_models:[], species_references:[], contributors:[{ id:uuid(), user_id:'demo-admin', role:'admin', display_name:'Demó adminisztrátor' }] };
   const files = {};
   let session = null; const listeners = new Set();
@@ -682,6 +695,7 @@ function createDemoClient(){
   const refresh = () => T.species.forEach(s => { s.search_text = stxt(s); });
   refresh();
 
+  const paramCols = id => { const o = {}; Object.entries(PARAMS).forEach(([k, d]) => { const r = T.ecological_parameters.find(x => x.species_id === id && x.parameter === k) || {}; o[d.col + '_opt'] = r.optimum ?? null; o[d.col + '_tmin'] = r.tol_min ?? null; o[d.col + '_tmax'] = r.tol_max ?? null; o[d.col + '_width'] = r.tol_width ?? null; }); return o; };
   const imgsOf = id => T.species_images.filter(i => i.species_id === id).sort((a, b) => (b.is_primary - a.is_primary) || (a.sort_order - b.sort_order) || a.created_at.localeCompare(b.created_at));
   const views = {
     species_catalog: () => T.species.map(s => {
@@ -692,7 +706,7 @@ function createDemoClient(){
         morph_group:tc.morph_group || 'unknown', raphe_type:tc.raphe_type ?? null, symmetry:tc.symmetry ?? null, valve_shape:tc.valve_shape ?? null, raphe_present:tc.raphe_present ?? null,
         length_min:tc.length_min ?? null, length_max:tc.length_max ?? null, width_min:tc.width_min ?? null, width_max:tc.width_max ?? null,
         habitat_types:e.habitat_types || [], environments:e.environments || [], trophic:e.trophic || 'unknown', rarity:e.rarity || 'unknown', pollution_tolerance:e.pollution_tolerance ?? null,
-        thumb_path:im[0]?.thumb_path ?? null, image_path:im[0]?.storage_path ?? null, image_count:im.length, model_count:mc, has_model:mc > 0 };
+        thumb_path:im[0]?.thumb_path ?? null, image_path:im[0]?.storage_path ?? null, image_count:im.length, model_count:mc, has_model:mc > 0, ...paramCols(s.id) };
     }),
     genera_overview: () => T.genera.map(g => ({ ...g, species_count: T.species.filter(s => s.genus_id === g.id).length })),
     model_catalog: () => T.species_3d_models.map(m => { const s = T.species.find(x => x.id === m.species_id), g = T.genera.find(x => x.id === s.genus_id); return { ...m, scientific_name:s.scientific_name, genus_id:g.id, genus_name:g.name }; })
@@ -710,7 +724,7 @@ function createDemoClient(){
     _f(fn){ this.f.push(fn); return this; }
     eq(c, v){ return this._f(r => r[c] === v); } neq(c, v){ return this._f(r => r[c] !== v); }
     in(c, a){ return this._f(r => a.includes(r[c])); }
-    gt(c, v){ return this._f(r => r[c] > v); } gte(c, v){ return this._f(r => r[c] >= v); } lt(c, v){ return this._f(r => r[c] < v); } lte(c, v){ return this._f(r => r[c] <= v); }
+    gt(c, v){ return this._f(r => r[c] != null && r[c] > v); } gte(c, v){ return this._f(r => r[c] != null && r[c] >= v); } lt(c, v){ return this._f(r => r[c] != null && r[c] < v); } lte(c, v){ return this._f(r => r[c] != null && r[c] <= v); }
     is(c, v){ return this._f(r => (r[c] ?? null) === v); }
     ilike(c, p){ const re = likeRe(p); return this._f(r => re.test(String(r[c] ?? ''))); }
     or(s){ const cs = s.split(',').map(x => { const [c, op, ...rest] = x.split('.'); const v = rest.join('.'); return op === 'ilike' ? (r => likeRe(v).test(String(r[c] ?? ''))) : (r => String(r[c]) === v); }); return this._f(r => cs.some(fn => fn(r))); }
@@ -753,6 +767,10 @@ function createDemoClient(){
           row.epithet = row.epithet.trim(); row.scientific_name = g.name + ' ' + row.epithet;
           if (T.species.some(s => s !== row && s.genus_id === row.genus_id && s.epithet.toLowerCase() === row.epithet.toLowerCase())) throw err('23505', 'duplicate key value violates unique constraint "species_genus_epithet_uidx"');
         }
+        if (t === 'ecological_parameters') {
+          if (row.tol_min != null && row.tol_max != null && row.tol_min > row.tol_max) throw err('23514', 'A tolerancia minimuma nem lehet nagyobb a maximumnál');
+          row.tol_width = row.tol_min != null && row.tol_max != null ? +(row.tol_max - row.tol_min).toFixed(3) : null;
+        }
         if (t === 'taxonomic_classifications' && row.raphe_type && row.morph_group !== 'pennate') throw err('23514', 'new row violates check constraint "taxonomic_classifications_check"');
       };
       const defaults = {
@@ -764,14 +782,15 @@ function createDemoClient(){
         species_images: () => ({ id:uuid(), image_type:'light_microscopy', view_type:'valve', is_primary:false, sort_order:0, data_status:'user_contributed', created_at:now() }),
         species_3d_models: () => ({ id:uuid(), data_status:'user_contributed', created_at:now() }),
         species_references: () => ({ id:uuid(), ref_type:'article', sort_order:0, created_at:now() }),
+        ecological_parameters: () => ({ id:uuid(), created_at:now(), updated_at:now() }),
         contributors: () => ({ id:uuid(), role:'contributor', created_at:now() })
       };
       const out = [];
       if (this.op === 'insert' || this.op === 'upsert') {
         const list = Array.isArray(this.payload) ? this.payload : [this.payload];
         for (const p of list) {
-          const key = this.conflict || (t === 'taxonomic_classifications' || t === 'ecological_data' ? 'species_id' : 'id');
-          const existing = this.op === 'upsert' && p[key] != null ? T[t].find(r => r[key] === p[key]) : null;
+          const keys = (this.conflict || (t === 'taxonomic_classifications' || t === 'ecological_data' ? 'species_id' : 'id')).split(',');
+          const existing = this.op === 'upsert' && keys.every(k => p[k] != null) ? T[t].find(r => keys.every(k => r[k] === p[k])) : null;
           if (existing) { const nr = { ...existing, ...p, updated_at:now() }; checkRow(nr, false); Object.assign(existing, nr); out.push(existing); }
           else { const row = { ...defaults[t](), ...p }; checkRow(row, true); T[t].push(row); out.push(row); }
         }
@@ -780,7 +799,7 @@ function createDemoClient(){
       } else if (this.op === 'delete') {
         const del = T[t].filter(r => this.f.every(fn => fn(r)));
         if (t === 'genera' && del.some(g => T.species.some(s => s.genus_id === g.id))) throw err('23503', 'update or delete on table "genera" violates foreign key constraint "species_genus_id_fkey"');
-        del.forEach(r => { T[t].splice(T[t].indexOf(r), 1); if (t === 'species') ['taxonomic_classifications','ecological_data','distribution_records','species_images','species_3d_models','species_references'].forEach(c => { T[c] = T[c].filter(x => x.species_id !== r.id); }); });
+        del.forEach(r => { T[t].splice(T[t].indexOf(r), 1); if (t === 'species') ['taxonomic_classifications','ecological_data','ecological_parameters','distribution_records','species_images','species_3d_models','species_references'].forEach(c => { T[c] = T[c].filter(x => x.species_id !== r.id); }); });
         out.push(...del);
       }
       refresh();
@@ -801,7 +820,7 @@ function createDemoClient(){
       const s = T.species.find(x => x.id === p_id); if (!s) return null;
       const { search_text, ...sp } = s;
       return JSON.parse(JSON.stringify({ species:sp, genus:T.genera.find(g => g.id === s.genus_id), classification:T.taxonomic_classifications.find(x => x.species_id === s.id) || null,
-        ecology:T.ecological_data.find(x => x.species_id === s.id) || null, distribution:T.distribution_records.filter(x => x.species_id === s.id),
+        ecology:T.ecological_data.find(x => x.species_id === s.id) || null, parameters:T.ecological_parameters.filter(x => x.species_id === s.id), distribution:T.distribution_records.filter(x => x.species_id === s.id),
         references:T.species_references.filter(x => x.species_id === s.id).sort((a, b) => a.sort_order - b.sort_order), images:imgsOf(s.id), models:T.species_3d_models.filter(x => x.species_id === s.id) }));
     },
     set_primary_image({ p_image_id }){ adminOnly(); const im = T.species_images.find(i => i.id === p_image_id); if (im) T.species_images.filter(i => i.species_id === im.species_id).forEach(i => { i.is_primary = i.id === p_image_id; }); return null; },
@@ -855,12 +874,13 @@ const RAPHE_EXPAND = { raphid:['raphid','biraphid','monoraphid'] };
 
 function parseFilters(q){
   return { q:q.q || '', morph:q.morph || '', raphe:arr(q.raphe), genus:q.genus || '', habitat:arr(q.habitat), env:arr(q.env), trophic:arr(q.trophic), rarity:arr(q.rarity), sym:arr(q.sym),
-    status:arr(q.status), m3d:q.m3d === '1', photo:q.photo === '1', sort:q.sort || 'name', page:Math.max(1, parseInt(q.page) || 1) };
+    status:arr(q.status), tp:PARAMS[q.tp] ? q.tp : '', tc:TOL_L[q.tc] ? q.tc : '', tmax:q.tmax || '', omin:q.omin || '', omax:q.omax || '', m3d:q.m3d === '1', photo:q.photo === '1', sort:q.sort || 'name', page:Math.max(1, parseInt(q.page) || 1) };
 }
 function filtersToQuery(f){
   const o = {};
   if (f.q) o.q = f.q; if (f.morph) o.morph = f.morph; if (f.raphe.length) o.raphe = f.raphe.join(','); if (f.genus) o.genus = f.genus;
   ['habitat','env','trophic','rarity','sym','status'].forEach(k => { if (f[k].length) o[k] = f[k].join(','); });
+  if (f.tp) { o.tp = f.tp; ['tc', 'tmax', 'omin', 'omax'].forEach(k => { if (f[k] !== '') o[k] = f[k]; }); }
   if (f.m3d) o.m3d = '1'; if (f.photo) o.photo = '1'; if (f.sort && f.sort !== 'name') o.sort = f.sort; if (f.page > 1) o.page = f.page;
   return new URLSearchParams(o).toString();
 }
@@ -875,6 +895,13 @@ async function searchSpecies(f, size = CONFIG.PAGE_SIZE){
   if (f.rarity.length) qb = qb.in('rarity', f.rarity);
   if (f.sym.length) qb = qb.in('symmetry', f.sym);
   if (f.status.length) qb = qb.in('data_status', f.status);
+  if (f.tp) {
+    const c = PARAMS[f.tp].col, T = CONFIG.TOL_CLASSES[f.tp], w = c + '_width', o = c + '_opt';
+    if (f.tc === 'narrow') qb = qb.lte(w, T[0]); else if (f.tc === 'medium') qb = qb.gt(w, T[0]).lte(w, T[1]); else if (f.tc === 'wide') qb = qb.gt(w, T[1]);
+    if (f.tmax !== '' && !isNaN(+f.tmax)) qb = qb.lte(w, +f.tmax);
+    if (f.omin !== '' && !isNaN(+f.omin)) qb = qb.gte(o, +f.omin);
+    if (f.omax !== '' && !isNaN(+f.omax)) qb = qb.lte(o, +f.omax);
+  }
   if (f.m3d) qb = qb.eq('has_model', true);
   if (f.photo) qb = qb.gt('image_count', 0);
   queryTokens(f.q).forEach(t => { qb = qb.ilike('search_text', '%' + t + '%'); });
@@ -1112,6 +1139,12 @@ async function viewExplore(ctx){
         <h3>Trofitás</h3><div class="check-row">${checks('trophic', L.trophic, ['oligotrophic', 'mesotrophic', 'eutrophic', 'hypertrophic'])}</div>
         <h3>Ritkaság</h3><div class="check-row">${checks('rarity', L.rarity, ['very_common', 'common', 'occasional', 'rare', 'very_rare', 'unknown'])}</div>
         <h3>Szimmetria</h3><div class="check-row">${checks('sym', L.symmetry)}</div>
+        <h3>Optimum és tolerancia</h3>
+        <div class="field"><label for="f-tp">Ökológiai paraméter</label><select id="f-tp" name="tp"><option value="">— nincs szűrés —</option>${Object.entries(PARAMS).map(([k, d]) => html`<option value="${k}">${d.label}${d.unit ? ' (' + d.unit + ')' : ''}</option>`)}</select></div>
+        <div id="tol-box" hidden><div class="field" style="margin-top:10px"><label for="f-tc">Tolerancia szélessége</label><select id="f-tc" name="tc"><option value="">Bármilyen</option>${Object.entries(TOL_L).map(([k, t]) => html`<option value="${k}">${t}</option>`)}</select><span class="hint" id="tol-hint"></span></div>
+          <div class="field" style="margin-top:10px"><label for="f-tmax">…vagy a szélesség legfeljebb</label><input id="f-tmax" name="tmax" type="number" step="any" min="0" placeholder="pl. 1"></div>
+          <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:8px;margin-top:10px"><div class="field"><label for="f-omin">Optimum min.</label><input id="f-omin" name="omin" type="number" step="any"></div><div class="field"><label for="f-omax">Optimum max.</label><input id="f-omax" name="omax" type="number" step="any"></div></div>
+          <p class="hint muted" style="font-size:.76rem;margin:8px 0 0">Csak azok a fajok jelennek meg, amelyeknél ez az adat meg van adva.</p></div>
         <h3>Adat állapota</h3><div class="check-row">${checks('status', L.status)}</div>
         <h3>Média</h3><div class="check-row"><label class="check"><input type="checkbox" name="m3d" value="1"> Van 3D modell</label><label class="check"><input type="checkbox" name="photo" value="1"> Van fénykép</label></div>
         <div style="height:10px"></div>
@@ -1131,6 +1164,8 @@ async function viewExplore(ctx){
     $$('[name=morph]', root).forEach(i => { i.checked = i.value === f.morph; });
     ['raphe', 'habitat', 'env', 'trophic', 'rarity', 'sym', 'status'].forEach(k => $$(`[name=${k}]`, root).forEach(i => { i.checked = f[k].includes(i.value); }));
     $('[name=m3d]', root).checked = f.m3d; $('[name=photo]', root).checked = f.photo;
+    $('#f-tp').value = f.tp; $('#f-tc').value = f.tc; $('#f-tmax').value = f.tmax; $('#f-omin').value = f.omin; $('#f-omax').value = f.omax; $('#tol-box').hidden = !f.tp;
+    if (f.tp) { const T = CONFIG.TOL_CLASSES[f.tp], u = PARAMS[f.tp].unit; $('#tol-hint').textContent = `Szűk: ≤ ${T[0]} ${u} · közepes: ≤ ${T[1]} ${u} · széles: > ${T[1]} ${u} (tájékoztató küszöbök)`; }
     const cen = f.morph === 'centric';
     $$('[name=raphe]', root).forEach(i => { i.disabled = cen; if (cen) i.checked = false; i.closest('.check').style.opacity = cen ? .45 : ''; });
   };
@@ -1140,6 +1175,7 @@ async function viewExplore(ctx){
     f.morph = ($$('[name=morph]', root).find(i => i.checked) || { value:'' }).value;
     ['raphe', 'habitat', 'env', 'trophic', 'rarity', 'sym', 'status'].forEach(k => { f[k] = $$(`[name=${k}]:checked`, root).map(i => i.value); });
     if (f.morph === 'centric') f.raphe = [];
+    f.tp = $('#f-tp').value; f.tc = f.tp ? $('#f-tc').value : ''; f.tmax = f.tp ? $('#f-tmax').value : ''; f.omin = f.tp ? $('#f-omin').value : ''; f.omax = f.tp ? $('#f-omax').value : '';
     f.m3d = $('[name=m3d]', root).checked; f.photo = $('[name=photo]', root).checked;
     return f;
   };
@@ -1151,6 +1187,7 @@ async function viewExplore(ctx){
     f.raphe.forEach(v => c.push(chip(lab(L.raphe, v).split(' (')[0], 'raphe:' + v)));
     if (f.genus) { const g = (X.genera || []).find(x => x.id === f.genus); c.push(chip('Nemzetség: ' + (g ? g.name : '…'), 'genus')); }
     [['habitat', L.habitat], ['env', L.env], ['trophic', L.trophic], ['rarity', L.rarity], ['sym', L.symmetry], ['status', L.status]].forEach(([k, m]) => f[k].forEach(v => c.push(chip(lab(m, v), k + ':' + v))));
+    if (f.tp) { const d = PARAMS[f.tp]; c.push(chip(d.label + (f.tc ? ': ' + TOL_L[f.tc] : ''), 'tp')); if (f.tmax !== '') c.push(chip(`${d.label} szélesség ≤ ${f.tmax}`, 'tmax')); if (f.omin !== '') c.push(chip(`${d.label} optimum ≥ ${f.omin}`, 'omin')); if (f.omax !== '') c.push(chip(`${d.label} optimum ≤ ${f.omax}`, 'omax')); }
     if (f.m3d) c.push(chip('3D modellel', 'm3d')); if (f.photo) c.push(chip('Fényképpel', 'photo'));
     $('#chips').innerHTML = _v(c);
   };
@@ -1169,6 +1206,7 @@ async function viewExplore(ctx){
     } catch (e) { if (my === X.seq && ctx.alive()) { $('#results').innerHTML = _v(html`<div class="alert danger" role="alert"><div>${friendlyError(e)}</div></div>`); $('#count').textContent = ''; $('#pager').innerHTML = ''; } }
   }
   root.addEventListener('change', () => apply(read()));
+  ['#f-tmax', '#f-omin', '#f-omax'].forEach(id => $(id).addEventListener('input', debounce(() => apply(read()), 400)));
   $('#f-q').addEventListener('input', debounce(() => apply(read()), 320));
   $('#f-sort').addEventListener('change', () => apply(read()));
   ACT['clear-filters'] = () => apply(parseFilters({}));
@@ -1176,7 +1214,7 @@ async function viewExplore(ctx){
   ACT['close-filters'] = () => { root.classList.remove('open'); $('.filter-toggle')?.focus(); };
   ACT.chip = t => {
     const [k, v] = t.dataset.clear.split(':'), f = { ...X.f };
-    if (['q', 'morph', 'genus'].includes(k)) f[k] = ''; else if (['m3d', 'photo'].includes(k)) f[k] = false; else f[k] = f[k].filter(x => x !== v);
+    if (['q', 'morph', 'genus', 'tc', 'tmax', 'omin', 'omax'].includes(k)) f[k] = ''; else if (k === 'tp') { f.tp = ''; f.tc = f.tmax = f.omin = f.omax = ''; } else if (['m3d', 'photo'].includes(k)) f[k] = false; else f[k] = f[k].filter(x => x !== v);
     apply(f);
   };
   ACT.xpage = t => { X.f.page = +t.dataset.page; apply(X.f, false); window.scrollTo({ top:0, behavior:'smooth' }); };
@@ -1271,7 +1309,7 @@ async function viewSpecies(ctx, id){
             ${dd('Szinonimák', val(s.synonyms, v => html`<ul style="margin:0;padding-left:1.1em">${v.map(x => html`<li><i class="sci">${x}</i></li>`)}</ul>`))}${dd('Taxonómiai megjegyzések', val(s.taxonomic_notes))}
             ${s.description ? dd('Leírás', s.description) : ''}</dl></section>
         <section class="psec" id="sec-morph">${secHead(2, 'Morfológia', st)}
-          <dl class="dl">${dd('Morfológiai főcsoport', val(tc.morph_group, v => lab(L.morph, v)))}${dd('Raphe típusa', val(tc.raphe_type, v => lab(L.raphe, v)))}
+          <dl class="dl">${dd('Morfológiai leírás', val(tc.morphology_description))}${dd('Morfológiai főcsoport', val(tc.morph_group, v => lab(L.morph, v)))}${dd('Raphe típusa', val(tc.raphe_type, v => lab(L.raphe, v)))}
             ${dd('Raphe jelenléte', tc.raphe_present == null ? val(null) : tc.raphe_present ? 'Van' : 'Nincs')}${dd('Szimmetria', val(tc.symmetry, v => lab(L.symmetry, v)))}${dd('Valva alakja', val(tc.valve_shape))}
             ${dd('Apikális tengely jellemzői', val(tc.apical_axis))}${dd('Striák jellemzői', val(tc.striae_description))}
             ${dd('Striasűrűség', val(range(tc.striae_density_min, tc.striae_density_max, '/ 10 µm')))}${dd('Valvaméret – hossz', val(dims(tc.length_min, tc.length_max, 'µm')))}${dd('Valvaméret – szélesség', val(dims(tc.width_min, tc.width_max, 'µm')))}
@@ -1290,7 +1328,11 @@ async function viewSpecies(ctx, id){
           <dl class="dl">${dd('Trofitás-preferencia', val(e.trophic, v => lab(L.trophic, v)))}${dd('pH-preferencia', val([e.ph_preference, range(e.ph_min, e.ph_max, '')].filter(Boolean).join(' · ') || null))}
             ${dd('Vezetőképesség-preferencia', val(e.conductivity_preference))}${dd('Hőmérséklet-preferencia', val(e.temperature_preference))}${dd('Sótartalom-preferencia', val(e.salinity_preference))}
             ${dd('Szubsztrátum-preferencia', val(e.substrate_preference))}${dd('Ökológiai indikátorérték', val(e.indicator_value))}${dd('Szennyezéstűrés', val(e.pollution_tolerance))}
-            ${dd('Adatforrás', val(e.data_source))}${e.notes ? dd('Megjegyzés', e.notes) : ''}</dl></section>
+            ${dd('Adatforrás', val(e.data_source))}${e.notes ? dd('Megjegyzés', e.notes) : ''}</dl>
+          ${(p.parameters || []).length ? html`<h3 style="margin:22px 0 10px">Ökológiai paraméterek – optimum és tolerancia</h3><div class="table-wrap"><table><thead><tr><th>Paraméter</th><th>Optimum</th><th>Tolerancia-tartomány</th><th>Szélesség</th><th>Érzékenység</th></tr></thead><tbody>
+            ${p.parameters.filter(x => PARAMS[x.parameter]).map(x => { const d = PARAMS[x.parameter], cls = tolClass(x.parameter, x.tol_width), u = d.unit ? ' ' + d.unit : '';
+              return html`<tr><td><b>${d.label}</b></td><td>${x.optimum != null ? fnum(x.optimum) + u : html`<span class="unknown">Ismeretlen</span>`}</td><td>${x.tol_min != null || x.tol_max != null ? `${fnum(x.tol_min) || '?'} – ${fnum(x.tol_max) || '?'}${u}` : html`<span class="unknown">Ismeretlen</span>`}</td><td>${x.tol_width != null ? fnum(x.tol_width) + u : '—'}</td><td>${cls ? html`<span class="badge ${cls === 'narrow' ? 'warn' : cls === 'wide' ? 'teal' : ''}">${TOL_L[cls]}</span>` : '—'}</td></tr>`; })}</tbody></table></div>
+            <p class="muted" style="font-size:.78rem;margin-top:8px">Az érzékenységi besorolás a tolerancia szélességéből számolt, tájékoztató küszöbökön alapul.</p>` : ''}</section>
         <section class="psec" id="sec-hab">${secHead(6, 'Élőhely', st)}
           <dl class="dl">${dd('Élőhely típusa', val(e.habitat_types, v => html`<div class="badges">${v.map(x => html`<span class="badge teal">${lab(L.habitat, x)}</span>`)}</div>`))}
             ${dd('Előnyben részesített vízi környezet', val(e.environments, v => html`<div class="badges">${v.map(x => html`<span class="badge">${lab(L.env, x)}</span>`)}</div>`))}</dl></section>
@@ -1692,15 +1734,17 @@ async function adminQuick(ctx){
     <fieldset><legend>1. Melyik faj?</legend><div class="form-grid">
       <div class="field wide"><label for="q-name">Tudományos név (nemzetség + faji jelző) *</label><input id="q-name" name="sciname" list="dl-sp" required autocomplete="off" placeholder="pl. Gomphonema italicum" spellcheck="false"><span class="hint" id="q-hint">Ha a faj már létezik, a fájlok hozzáadódnak mellé.</span></div>
       ${fld('author', 'Szerző (nem kötelező)', { ph:'pl. Kützing 1844' })}${fld('data_status', 'Adat állapota', { type:'select', opts:L.status, v:'user_contributed' })}</div></fieldset>
-    <fieldset><legend>2. Fényképek</legend><div class="form-grid"><div class="field wide"><label for="q-imgs">Képek (több is választható; JPEG, PNG, WebP)</label><input id="q-imgs" type="file" accept="image/jpeg,image/png,image/webp" multiple><span class="hint">A kép feltöltés előtt automatikusan átméreteződik, és bélyegkép készül belőle.</span></div>
+    <fieldset><legend>2. Morfológiai leírás (nem kötelező)</legend>${fld('morphology_description', 'Morfológiai leírás', { type:'textarea', hint:'Szabad szöveg: a valva alakja, striák, raphe, méret stb. Később is szerkeszthető.' })}</fieldset>
+    <fieldset><legend>3. Fényképek</legend><div class="form-grid"><div class="field wide"><label for="q-imgs">Képek (több is választható; JPEG, PNG, WebP)</label><input id="q-imgs" type="file" accept="image/jpeg,image/png,image/webp" multiple><span class="hint">A kép feltöltés előtt automatikusan átméreteződik, és bélyegkép készül belőle.</span></div>
       ${fld('image_type', 'Kép típusa', { type:'select', opts:L.imgType })}${fld('view_type', 'Nézet', { type:'select', opts:L.view })}${fld('magnification', 'Nagyítás (nem kötelező)', { ph:'pl. 1000×' })}${fld('photographer', 'Fényképező (nem kötelező)')}</div></fieldset>
-    <fieldset><legend>3. 3D modell (nem kötelező)</legend><div class="field"><label for="q-model">STL vagy OBJ fájl (max. ${CONFIG.MAX_MODEL_MB} MB)</label><input id="q-model" type="file" accept=".stl,.obj"></div></fieldset>
+    <fieldset><legend>4. 3D modell (nem kötelező)</legend><div class="field"><label for="q-model">STL vagy OBJ fájl (max. ${CONFIG.MAX_MODEL_MB} MB)</label><input id="q-model" type="file" accept=".stl,.obj"></div></fieldset>
     <details style="margin-bottom:20px"><summary style="cursor:pointer;color:var(--teal);padding:6px 0">Nem kötelező: besorolás és élőhely (kinyitás)</summary><fieldset style="margin-top:10px"><div class="form-grid">
       ${fld('morph_group', 'Morfológiai főcsoport', { type:'select', opts:{ unknown:'Ismeretlen', pennate:L.morph.pennate, centric:L.morph.centric } })}${fld('raphe_type', 'Raphe típusa (pennát)', { type:'select', opts:{ '':'Ismeretlen', ...L.raphe } })}
       ${fld('trophic', 'Trofitás', { type:'select', opts:L.trophic, v:'unknown' })}${fld('rarity', 'Ritkaság', { type:'select', opts:{ unknown:'Ismeretlen', very_common:L.rarity.very_common, common:L.rarity.common, occasional:L.rarity.occasional, rare:L.rarity.rare, very_rare:L.rarity.very_rare } })}
-      <div class="field wide"><label>Élőhely típusa</label>${chk('habitat_types', L.habitat)}</div><div class="field wide"><label>Vízi környezet</label>${chk('environments', L.env)}</div></div></fieldset></details>
+      <div class="field wide"><label>Élőhely típusa</label>${chk('habitat_types', L.habitat)}</div><div class="field wide"><label>Vízi környezet</label>${chk('environments', L.env)}</div></div>
+      <h3 style="margin:18px 0 10px">Optimum és tolerancia</h3><div id="q-pgrid">${paramGrid([])}</div></fieldset></details>
     <div class="row"><button class="btn primary" type="submit" id="q-go" style="min-height:48px;padding:0 28px">${ico('upload')} Felvétel és feltöltés</button><span id="q-log" class="muted" role="status"></span></div></form></div>`);
-  const form = $('#qform'), hint = $('#q-hint');
+  const form = $('#qform'), hint = $('#q-hint'); bindParamGrid($('#q-pgrid'));
   $('#q-name').addEventListener('input', e => {
     const [g, ep] = e.target.value.trim().split(/\s+/), has = genera.some(x => x.name.toLowerCase() === (g || '').toLowerCase());
     hint.textContent = !g ? 'Ha a faj már létezik, a fájlok hozzáadódnak mellé.' : !ep ? 'Add meg a faji jelzőt is (pl. „italicum").' : has ? `A(z) ${g} nemzetség már létezik – csak a faj kerül felvételre.` : `Új nemzetség jön létre: ${g}.`;
@@ -1712,7 +1756,8 @@ async function adminQuick(ctx){
       const parts = $('#q-name').value.trim().split(/\s+/);
       if (parts.length < 2) throw new Error('Add meg a nemzetséget és a faji jelzőt is (pl. „Gomphonema italicum").');
       const gname = parts[0][0].toUpperCase() + parts[0].slice(1).toLowerCase(), epithet = parts[1].toLowerCase();
-      const o = readFields(form, { author:'text', data_status:'text', image_type:'text', view_type:'text', magnification:'text', photographer:'text', morph_group:'text', raphe_type:'text', trophic:'text', rarity:'text' });
+      const o = readFields(form, { author:'text', data_status:'text', image_type:'text', view_type:'text', magnification:'text', photographer:'text', morph_group:'text', raphe_type:'text', trophic:'text', rarity:'text', morphology_description:'text' });
+      const params = readParams($('#q-pgrid'));
       const author = o.author || parts.slice(2).join(' ') || null;
       const imgs = Array.from($('#q-imgs').files), model = $('#q-model').files[0];
       let mext = null;
@@ -1731,9 +1776,11 @@ async function adminQuick(ctx){
       if (!sp) {
         sp = (await dq(S.sb.from('species').insert({ genus_id:g.id, epithet, author, data_status:o.data_status || 'user_contributed' }).select('id').single())).data;
         const mg = o.morph_group || 'unknown';
-        await dq(S.sb.from('taxonomic_classifications').upsert({ species_id:sp.id, morph_group:mg, raphe_type:mg === 'pennate' ? o.raphe_type : null }, { onConflict:'species_id' }));
+        await dq(S.sb.from('taxonomic_classifications').upsert({ species_id:sp.id, morph_group:mg, raphe_type:mg === 'pennate' ? o.raphe_type : null, morphology_description:o.morphology_description }, { onConflict:'species_id' }));
         await dq(S.sb.from('ecological_data').upsert({ species_id:sp.id, trophic:o.trophic || 'unknown', rarity:o.rarity || 'unknown', habitat_types:checked(form, 'habitat_types'), environments:checked(form, 'environments') }, { onConflict:'species_id' }));
       }
+      if (existed && o.morphology_description) await dq(S.sb.from('taxonomic_classifications').upsert({ species_id:sp.id, morphology_description:o.morphology_description }, { onConflict:'species_id' }));
+      if (params.length) for (const r of params) await dq(S.sb.from('ecological_parameters').upsert({ species_id:sp.id, ...r }, { onConflict:'species_id,parameter' }));
       const sciname = gname + ' ' + epithet; let ok = 0, fail = 0;
       const prof = existed ? await getProfile(sp.id) : null; let hasPrimary = !!(prof && prof.images.some(i => i.is_primary)), n0 = prof ? prof.images.length : 0;
       for (let i = 0; i < imgs.length; i++) {
@@ -1887,7 +1934,29 @@ async function syncRows(table, sid, rows, existing){
   for (const r of rows) { const { id, ...rest } = r; if (id) await dq(S.sb.from(table).update(rest).eq('id', id)); else await dq(S.sb.from(table).insert({ ...rest, species_id:sid })); }
 }
 const chk = (name, map, sel = []) => html`<div class="check-row">${Object.entries(map).map(([k, t]) => html`<label class="check"><input type="checkbox" name="${name}" value="${k}" ${sel.includes(k) ? raw('checked') : ''}> ${t}</label>`)}</div>`;
-const U = { opts:{ '':'Ismeretlen' } };
+const paramGrid = (params = []) => html`<div class="table-wrap"><table><thead><tr><th>Paraméter</th><th>Optimum</th><th>Tolerancia min.</th><th>Tolerancia max.</th><th>Szélesség</th></tr></thead><tbody>
+  ${Object.entries(PARAMS).map(([k, d]) => { const r = params.find(x => x.parameter === k) || {}, f = (n, v, lbl) => html`<td><input name="${n}" type="number" step="${d.step}" value="${v ?? ''}" aria-label="${d.label} – ${lbl}" style="min-width:90px"></td>`;
+    return html`<tr data-p="${k}"><td><b>${d.label}</b>${d.unit ? html` <span class="muted">(${d.unit})</span>` : ''}</td>${f('optimum', r.optimum, 'optimum')}${f('tol_min', r.tol_min, 'tolerancia minimum')}${f('tol_max', r.tol_max, 'tolerancia maximum')}<td class="pp-w muted">${r.tol_width != null ? fnum(r.tol_width) : '—'}</td></tr>`; })}</tbody></table></div>
+  <p class="hint muted" style="font-size:.8rem;margin:8px 0 0">Csak azokat a paramétereket töltsd ki, amelyeket ismersz – az üres sor nem kerül mentésre. A szélesség (max − min) automatikusan számolódik, ebből adódik a szűk / közepes / széles besorolás.</p>`;
+function bindParamGrid(root){
+  root.addEventListener('input', e => { const tr = e.target.closest('tr[data-p]'); if (!tr) return; const a = numOrNull($('[name=tol_min]', tr).value), b = numOrNull($('[name=tol_max]', tr).value); $('.pp-w', tr).textContent = a != null && b != null ? fnum(+(b - a).toFixed(3)) : '—'; });
+}
+function readParams(root){
+  return $$('tr[data-p]', root).map(tr => ({ parameter:tr.dataset.p, optimum:numOrNull($('[name=optimum]', tr).value), tol_min:numOrNull($('[name=tol_min]', tr).value), tol_max:numOrNull($('[name=tol_max]', tr).value) }))
+    .filter(r => r.optimum != null || r.tol_min != null || r.tol_max != null).map(r => {
+      const n = PARAMS[r.parameter].label;
+      if (r.tol_min != null && r.tol_max != null && r.tol_min > r.tol_max) throw new Error(`${n}: a tolerancia minimuma nagyobb a maximumnál.`);
+      if (r.optimum != null && ((r.tol_min != null && r.optimum < r.tol_min) || (r.tol_max != null && r.optimum > r.tol_max))) throw new Error(`${n}: az optimumnak a tolerancia-tartományon belül kell lennie.`);
+      if (r.parameter === 'ph' && [r.optimum, r.tol_min, r.tol_max].some(v => v != null && (v < 0 || v > 14))) throw new Error('pH: az értékek 0 és 14 között lehetnek.');
+      return r; });
+}
+async function saveParams(sid, rows, existing){
+  for (const k of Object.keys(PARAMS)) {
+    const r = rows.find(x => x.parameter === k);
+    if (r) await dq(S.sb.from('ecological_parameters').upsert({ species_id:sid, ...r }, { onConflict:'species_id,parameter' }));
+    else if (existing.some(x => x.parameter === k)) await dq(S.sb.from('ecological_parameters').delete().eq('species_id', sid).eq('parameter', k));
+  }
+}
 async function adminSpeciesForm(ctx, id){
   const isNew = id === 'new', genera = await listGenera(); if (!ctx.alive()) return;
   let p = { species:{ data_status:'user_contributed', synonyms:[] }, classification:{}, ecology:{}, distribution:[], references:[], images:[], models:[] };
@@ -1911,28 +1980,32 @@ async function adminSpeciesForm(ctx, id){
       ${fld('length_min', 'Hossz min. (µm)', { type:'number', step:'any', v:tc.length_min })}${fld('length_max', 'Hossz max. (µm)', { type:'number', step:'any', v:tc.length_max })}
       ${fld('width_min', 'Szélesség min. (µm)', { type:'number', step:'any', v:tc.width_min })}${fld('width_max', 'Szélesség max. (µm)', { type:'number', step:'any', v:tc.width_max })}
       ${fld('striae_density_min', 'Striasűrűség min. (/10 µm)', { type:'number', step:'any', v:tc.striae_density_min })}${fld('striae_density_max', 'Striasűrűség max. (/10 µm)', { type:'number', step:'any', v:tc.striae_density_max })}
+      ${fld('morphology_description', 'Morfológiai leírás', { type:'textarea', v:tc.morphology_description, wide:true, hint:'Szabad szöveges leírás a valva alakjáról, szerkezetéről, jellegzetességeiről.' })}
       ${fld('striae_description', 'Striák jellemzői', { type:'textarea', v:tc.striae_description, wide:true })}${fld('chloroplast_description', 'Kloroplasztisz', { type:'textarea', v:tc.chloroplast_description, wide:true })}${fld('tc_notes', 'Morfológiai megjegyzés', { type:'textarea', v:tc.notes, wide:true })}</div></fieldset>
     <fieldset><legend>3. Ökológia</legend><div class="field" style="margin-bottom:14px"><label>Élőhely típusa</label>${chk('habitat_types', L.habitat, e.habitat_types || [])}</div>
       <div class="field" style="margin-bottom:14px"><label>Előnyben részesített vízi környezet</label>${chk('environments', L.env, e.environments || [])}</div><div class="form-grid">
       ${fld('trophic', 'Trofitás', { type:'select', opts:L.trophic, v:e.trophic || 'unknown' })}${fld('rarity', 'Ritkaság', { type:'select', opts:{ unknown:'Ismeretlen', very_common:L.rarity.very_common, common:L.rarity.common, occasional:L.rarity.occasional, rare:L.rarity.rare, very_rare:L.rarity.very_rare }, v:e.rarity || 'unknown' })}
-      ${fld('ph_min', 'pH min.', { type:'number', step:'0.1', v:e.ph_min })}${fld('ph_max', 'pH max.', { type:'number', step:'0.1', v:e.ph_max })}${fld('ph_preference', 'pH-preferencia (szöveg)', { v:e.ph_preference, ph:'pl. alkalifil' })}
+      ${fld('ph_preference', 'pH-preferencia (szöveg)', { v:e.ph_preference, ph:'pl. alkalifil' })}
       ${fld('conductivity_preference', 'Vezetőképesség-preferencia', { v:e.conductivity_preference })}${fld('temperature_preference', 'Hőmérséklet-preferencia', { v:e.temperature_preference })}${fld('salinity_preference', 'Sótartalom-preferencia', { v:e.salinity_preference })}
       ${fld('substrate_preference', 'Szubsztrátum-preferencia', { v:e.substrate_preference })}${fld('indicator_value', 'Ökológiai indikátorérték', { v:e.indicator_value })}${fld('pollution_tolerance', 'Szennyezéstűrés', { v:e.pollution_tolerance })}${fld('data_source', 'Az ökológiai adat forrása', { v:e.data_source })}
       ${fld('geographic_distribution', 'Globális elterjedés', { type:'textarea', v:e.geographic_distribution, wide:true })}${fld('european_distribution', 'Európai elterjedés', { type:'textarea', v:e.european_distribution, wide:true })}${fld('hungarian_occurrence', 'Magyarországi előfordulás', { type:'textarea', v:e.hungarian_occurrence, wide:true })}${fld('eco_notes', 'Ökológiai megjegyzés', { type:'textarea', v:e.notes, wide:true })}</div></fieldset>
+    <fieldset id="pgrid"><legend>3b. Optimum és tolerancia (mérhető paraméterek)</legend>${paramGrid(p.parameters || [])}</fieldset>
     <fieldset><legend>4. Elterjedési rekordok</legend><div id="dist-rows">${p.distribution.map(distRow)}</div><button type="button" class="btn sm" data-act="add-dist">${ico('plus')} Rekord hozzáadása</button></fieldset>
     <fieldset><legend>5. Szakirodalmi hivatkozások</legend><div id="ref-rows">${p.references.map(refRow)}</div><button type="button" class="btn sm" data-act="add-ref">${ico('plus')} Hivatkozás hozzáadása</button></fieldset>
     <div class="sticky-save"><a class="btn" href="#/admin/species">Mégse</a><button class="btn primary" type="submit" id="ssave">${isNew ? 'Létrehozás' : 'Mentés'}</button></div></form>
     <div id="media-area">${isNew ? html`<div class="alert info"><div>${ico('info')}</div><p>A fényképek és 3D modellek feltöltése a faj első mentése után válik elérhetővé.</p></div>` : ''}</div></div>`);
+  bindParamGrid($('#pgrid'));
   $('#sform').addEventListener('submit', async ev => {
     ev.preventDefault(); const btn = $('#ssave'), f = ev.target; btn.disabled = true; btn.textContent = 'Mentés…';
     try {
       const sp = readFields(f, { genus_id:'text', epithet:'text', author:'text', data_status:'text', synonyms:'lines', taxonomic_notes:'text', description:'text' });
       if (!sp.genus_id || !sp.epithet) throw new Error('A nemzetség és a faji jelző kötelező.');
-      const c = readFields(f, { morph_group:'text', raphe_type:'text', raphe_present:'bool', symmetry:'text', valve_shape:'text', apical_axis:'text', length_min:'num', length_max:'num', width_min:'num', width_max:'num', striae_density_min:'num', striae_density_max:'num', striae_description:'text', chloroplast_description:'text' });
+      const c = readFields(f, { morph_group:'text', raphe_type:'text', raphe_present:'bool', symmetry:'text', valve_shape:'text', apical_axis:'text', length_min:'num', length_max:'num', width_min:'num', width_max:'num', striae_density_min:'num', striae_density_max:'num', striae_description:'text', chloroplast_description:'text', morphology_description:'text' });
       c.notes = readFields(f, { tc_notes:'text' }).tc_notes; c.morph_group = c.morph_group || 'unknown';
       if (c.morph_group !== 'pennate') c.raphe_type = null;
       const ec = readFields(f, { trophic:'text', rarity:'text', ph_min:'num', ph_max:'num', ph_preference:'text', conductivity_preference:'text', temperature_preference:'text', salinity_preference:'text', substrate_preference:'text', indicator_value:'text', pollution_tolerance:'text', data_source:'text', geographic_distribution:'text', european_distribution:'text', hungarian_occurrence:'text' });
       ec.notes = readFields(f, { eco_notes:'text' }).eco_notes; ec.trophic = ec.trophic || 'unknown'; ec.rarity = ec.rarity || 'unknown'; ec.habitat_types = checked(f, 'habitat_types'); ec.environments = checked(f, 'environments');
+      const params = readParams($('#pgrid'));
       const dist = readRows('#dist-rows', { scope:'text', country:'text', region:'text', locality:'text', water_body:'text', latitude:'num', longitude:'num', observed_year:'num', source:'text', notes:'text' });
       const refs = readRows('#ref-rows', { citation:'text', ref_type:'text', ref_year:'num', doi:'text', url:'text' });
       if (refs.some(r => !r.citation)) throw new Error('Minden hivatkozásnál kötelező a teljes hivatkozás szövege.');
@@ -1941,6 +2014,7 @@ async function adminSpeciesForm(ctx, id){
       if (isNew) sid = (await dq(S.sb.from('species').insert(sp).select('id').single())).data.id; else await dq(S.sb.from('species').update(sp).eq('id', id));
       await dq(S.sb.from('taxonomic_classifications').upsert({ species_id:sid, ...c }, { onConflict:'species_id' }));
       await dq(S.sb.from('ecological_data').upsert({ species_id:sid, ...ec }, { onConflict:'species_id' }));
+      await saveParams(sid, params, p.parameters || []);
       await syncRows('distribution_records', sid, dist, p.distribution.map(d => d.id));
       await syncRows('species_references', sid, refs, p.references.map(r => r.id));
       invalidate(); toast('Faj mentve.');

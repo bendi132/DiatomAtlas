@@ -163,6 +163,40 @@ create index if not exists eco_env_gin     on public.ecological_data using gin (
 create index if not exists eco_trophic_idx on public.ecological_data (trophic);
 create index if not exists eco_rarity_idx  on public.ecological_data (rarity);
 
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql as $$
+begin
+  new.updated_at := now();
+  return new;
+end $$;
+
+-- 1.5b Morfológiai leírás (szabad szöveg) – meglévő adatbázison is lefut
+alter table public.taxonomic_classifications add column if not exists morphology_description text;
+
+-- 1.5c Mérhető ökológiai paraméterek: optimum + tolerancia-tartomány (min–max).
+--      A tolerancia szélessége (tol_width) automatikusan számolódik; ebből lesz a
+--      szűkebb/szélesebb (érzékeny/toleráns) besorolás és a szűrés.
+create table if not exists public.ecological_parameters (
+  id          uuid primary key default gen_random_uuid(),
+  species_id  uuid not null references public.species(id) on delete cascade,
+  parameter   text not null check (parameter in ('ph','conductivity','temperature','salinity')),
+  optimum     numeric(12,3),
+  tol_min     numeric(12,3),
+  tol_max     numeric(12,3),
+  tol_width   numeric(12,3) generated always as (tol_max - tol_min) stored,
+  data_source text,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  unique (species_id, parameter),
+  check (tol_min is null or tol_max is null or tol_min <= tol_max),
+  check (optimum is null or ((tol_min is null or optimum >= tol_min) and (tol_max is null or optimum <= tol_max))),
+  check (parameter <> 'ph' or (coalesce(optimum, 7) between 0 and 14 and coalesce(tol_min, 7) between 0 and 14 and coalesce(tol_max, 7) between 0 and 14))
+);
+create index if not exists ecop_species_idx on public.ecological_parameters (species_id);
+drop trigger if exists trg_ecop_touch on public.ecological_parameters;
+create trigger trg_ecop_touch before update on public.ecological_parameters
+  for each row execute function public.touch_updated_at();
+
 -- 1.6 Elterjedési rekordok (fajonként több)
 create table if not exists public.distribution_records (
   id           uuid primary key default gen_random_uuid(),
@@ -404,7 +438,11 @@ select
   img.thumb_path, img.storage_path as image_path,
   coalesce(ic.n, 0)::int as image_count,
   coalesce(mc.n, 0)::int as model_count,
-  (coalesce(mc.n, 0) > 0) as has_model
+  (coalesce(mc.n, 0) > 0) as has_model,
+  ep.ph_opt, ep.ph_tmin, ep.ph_tmax, ep.ph_width,
+  ep.cond_opt, ep.cond_tmin, ep.cond_tmax, ep.cond_width,
+  ep.temp_opt, ep.temp_tmin, ep.temp_tmax, ep.temp_width,
+  ep.sal_opt, ep.sal_tmin, ep.sal_tmax, ep.sal_width
 from public.species s
 join public.genera g on g.id = s.genus_id
 left join public.taxonomic_classifications tc on tc.species_id = s.id
@@ -417,7 +455,27 @@ left join lateral (
   limit 1
 ) img on true
 left join lateral (select count(*) as n from public.species_images  where species_id = s.id) ic on true
-left join lateral (select count(*) as n from public.species_3d_models where species_id = s.id) mc on true;
+left join lateral (select count(*) as n from public.species_3d_models where species_id = s.id) mc on true
+left join lateral (
+  select
+    max(optimum)   filter (where parameter = 'ph')           as ph_opt,
+    max(tol_min)   filter (where parameter = 'ph')           as ph_tmin,
+    max(tol_max)   filter (where parameter = 'ph')           as ph_tmax,
+    max(tol_width) filter (where parameter = 'ph')           as ph_width,
+    max(optimum)   filter (where parameter = 'conductivity') as cond_opt,
+    max(tol_min)   filter (where parameter = 'conductivity') as cond_tmin,
+    max(tol_max)   filter (where parameter = 'conductivity') as cond_tmax,
+    max(tol_width) filter (where parameter = 'conductivity') as cond_width,
+    max(optimum)   filter (where parameter = 'temperature')  as temp_opt,
+    max(tol_min)   filter (where parameter = 'temperature')  as temp_tmin,
+    max(tol_max)   filter (where parameter = 'temperature')  as temp_tmax,
+    max(tol_width) filter (where parameter = 'temperature')  as temp_width,
+    max(optimum)   filter (where parameter = 'salinity')     as sal_opt,
+    max(tol_min)   filter (where parameter = 'salinity')     as sal_tmin,
+    max(tol_max)   filter (where parameter = 'salinity')     as sal_tmax,
+    max(tol_width) filter (where parameter = 'salinity')     as sal_width
+  from public.ecological_parameters where species_id = s.id
+) ep on true;
 
 -- 3.2 Nemzetségek számlálóval
 create or replace view public.genera_overview
@@ -472,6 +530,7 @@ as $$
     'genus',          to_jsonb(g),
     'classification', to_jsonb(tc),
     'ecology',        to_jsonb(e),
+    'parameters',     coalesce((select jsonb_agg(to_jsonb(q) order by q.parameter) from public.ecological_parameters q where q.species_id = s.id), '[]'::jsonb),
     'distribution',   coalesce((select jsonb_agg(to_jsonb(d) order by d.scope, d.created_at)
                                 from public.distribution_records d where d.species_id = s.id), '[]'::jsonb),
     'references',     coalesce((select jsonb_agg(to_jsonb(r) order by r.sort_order, r.ref_year desc nulls last)
@@ -532,7 +591,7 @@ declare t text;
 begin
   foreach t in array array[
     'genera','species','taxonomic_classifications','ecological_data',
-    'distribution_records','species_images','species_3d_models','species_references'
+    'distribution_records','species_images','species_3d_models','species_references','ecological_parameters'
   ] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists "public read" on public.%I', t);
