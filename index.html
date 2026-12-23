@@ -507,7 +507,9 @@ const HU_TERMS = {
   bilateralis:'bilateral', radialis:'radial', heteropolaris:'heteropolar', izopolaris:'isopolar', aszimmetrikus:'asymmetric',
   ellenorzott:'verified', demonstracios:'demo'
 };
-const queryTokens = q => norm(q).split(/\s+/).filter(Boolean).map(t => HU_TERMS[t] || t.replace(/[%,()"*\\]/g, '')).filter(Boolean).slice(0, 8);
+const STOPWORDS = new Set(['kovaalga','kovaalgak','kovamoszat','kovamoszatok','faj','fajok','nemzetseg','es','a','az','is']);
+const huTerm = t => HU_TERMS[t] || HU_TERMS[t.replace(/(ban|ben|ra|re|ek|ok|k)$/, '')] || null;
+const queryTokens = q => norm(q).split(/\s+/).filter(t => t && !STOPWORDS.has(t)).map(t => huTerm(t) || t.replace(/[%,()"*\\]/g, '')).filter(Boolean).slice(0, 8);
 
 /* ═════════════════════ Ikonok ═════════════════════ */
 const ICONS = {
@@ -1099,7 +1101,7 @@ async function viewExplore(ctx){
       <aside class="filters" id="filters" aria-label="Szűrők">
         <div class="row"><b style="font-family:var(--serif);font-size:1.15rem">Szűrők</b><span class="spacer"></span><button class="btn sm ghost" data-act="clear-filters">Törlés</button><button class="btn sm icon-btn close-filters" data-act="close-filters" aria-label="Szűrők bezárása">${ico('close')}</button></div>
         <h3>Szöveges keresés</h3>
-        <div class="field"><label class="sr-only" for="f-q">Keresés</label><input id="f-q" name="q" type="search" placeholder="pl. Navicula, édesvízi…" autocomplete="off"></div>
+        <div class="field"><label class="sr-only" for="f-q">Keresés</label><input id="f-q" name="q" type="search" placeholder="pl. Navicula folyó mezotróf" autocomplete="off"></div>
         <h3>Morfológiai főcsoport</h3>
         <div class="check-row" role="radiogroup" aria-label="Morfológiai főcsoport">
           <label class="check"><input type="radio" name="morph" value=""> Mind</label><label class="check"><input type="radio" name="morph" value="centric"> Centrikus</label><label class="check"><input type="radio" name="morph" value="pennate"> Pennát</label></div>
@@ -1646,7 +1648,7 @@ async function saveImageFiles(folder, file, opts){
 
 /* ── Belépés ── */
 function adminTabs(cur){
-  return html`<div class="admin-tabs" role="navigation" aria-label="Adminisztráció">${[['', 'Áttekintés'], ['genera', 'Nemzetségek'], ['species', 'Fajok']].map(([k, t]) => html`<a href="#/admin${k ? '/' + k : ''}" ${cur === k ? raw('aria-current="page"') : ''}>${t}</a>`)}
+  return html`<div class="admin-tabs" role="navigation" aria-label="Adminisztráció">${[['', 'Gyors felvétel'], ['overview', 'Áttekintés'], ['genera', 'Nemzetségek'], ['species', 'Fajok (részletes)']].map(([k, t]) => html`<a href="#/admin${k ? '/' + k : ''}" ${cur === k ? raw('aria-current="page"') : ''}>${t}</a>`)}
     <span class="spacer"></span><span class="muted" style="align-self:center;font-size:.85rem">${S.user?.email || ''}</span><button class="btn sm" data-act="logout">${ico('logout')} Kijelentkezés</button></div>`;
 }
 function loginView(){
@@ -1675,7 +1677,88 @@ async function viewAdmin(ctx){
   if (sub === 'species' && id) return adminSpeciesForm(ctx, id);
   if (sub === 'genera') return adminGeneraList(ctx);
   if (sub === 'species') return adminSpeciesList(ctx);
-  return adminOverview(ctx);
+  if (sub === 'overview') return adminOverview(ctx);
+  return adminQuick(ctx);
+}
+
+
+/* ── Gyors felvétel: egyetlen űrlap (nemzetség automatikusan létrejön) ── */
+async function adminQuick(ctx){
+  setTitle('Gyors felvétel – Admin');
+  const [genera, names] = await Promise.all([listGenera(), dq(S.sb.from('species_catalog').select('scientific_name').order('scientific_name').range(0, 999))]);
+  if (!ctx.alive()) return;
+  setMain(html`<div class="container"><div class="page-title"><h1>Gyors felvétel</h1><p>Írd be a faj nevét, válaszd ki a képeket (és ha van, a 3D modellt) – a többit a rendszer intézi. Ha a nemzetség még nincs az adatbázisban, automatikusan létrejön. A részletes adatokat (ökológia, hivatkozások…) később is pótolhatod.</p></div>${adminTabs('')}
+    <form id="qform" style="max-width:860px"><datalist id="dl-sp">${names.data.map(n => html`<option value="${n.scientific_name}">`)}</datalist>
+    <fieldset><legend>1. Melyik faj?</legend><div class="form-grid">
+      <div class="field wide"><label for="q-name">Tudományos név (nemzetség + faji jelző) *</label><input id="q-name" name="sciname" list="dl-sp" required autocomplete="off" placeholder="pl. Gomphonema italicum" spellcheck="false"><span class="hint" id="q-hint">Ha a faj már létezik, a fájlok hozzáadódnak mellé.</span></div>
+      ${fld('author', 'Szerző (nem kötelező)', { ph:'pl. Kützing 1844' })}${fld('data_status', 'Adat állapota', { type:'select', opts:L.status, v:'user_contributed' })}</div></fieldset>
+    <fieldset><legend>2. Fényképek</legend><div class="form-grid"><div class="field wide"><label for="q-imgs">Képek (több is választható; JPEG, PNG, WebP)</label><input id="q-imgs" type="file" accept="image/jpeg,image/png,image/webp" multiple><span class="hint">A kép feltöltés előtt automatikusan átméreteződik, és bélyegkép készül belőle.</span></div>
+      ${fld('image_type', 'Kép típusa', { type:'select', opts:L.imgType })}${fld('view_type', 'Nézet', { type:'select', opts:L.view })}${fld('magnification', 'Nagyítás (nem kötelező)', { ph:'pl. 1000×' })}${fld('photographer', 'Fényképező (nem kötelező)')}</div></fieldset>
+    <fieldset><legend>3. 3D modell (nem kötelező)</legend><div class="field"><label for="q-model">STL vagy OBJ fájl (max. ${CONFIG.MAX_MODEL_MB} MB)</label><input id="q-model" type="file" accept=".stl,.obj"></div></fieldset>
+    <details style="margin-bottom:20px"><summary style="cursor:pointer;color:var(--teal);padding:6px 0">Nem kötelező: besorolás és élőhely (kinyitás)</summary><fieldset style="margin-top:10px"><div class="form-grid">
+      ${fld('morph_group', 'Morfológiai főcsoport', { type:'select', opts:{ unknown:'Ismeretlen', pennate:L.morph.pennate, centric:L.morph.centric } })}${fld('raphe_type', 'Raphe típusa (pennát)', { type:'select', opts:{ '':'Ismeretlen', ...L.raphe } })}
+      ${fld('trophic', 'Trofitás', { type:'select', opts:L.trophic, v:'unknown' })}${fld('rarity', 'Ritkaság', { type:'select', opts:{ unknown:'Ismeretlen', very_common:L.rarity.very_common, common:L.rarity.common, occasional:L.rarity.occasional, rare:L.rarity.rare, very_rare:L.rarity.very_rare } })}
+      <div class="field wide"><label>Élőhely típusa</label>${chk('habitat_types', L.habitat)}</div><div class="field wide"><label>Vízi környezet</label>${chk('environments', L.env)}</div></div></fieldset></details>
+    <div class="row"><button class="btn primary" type="submit" id="q-go" style="min-height:48px;padding:0 28px">${ico('upload')} Felvétel és feltöltés</button><span id="q-log" class="muted" role="status"></span></div></form></div>`);
+  const form = $('#qform'), hint = $('#q-hint');
+  $('#q-name').addEventListener('input', e => {
+    const [g, ep] = e.target.value.trim().split(/\s+/), has = genera.some(x => x.name.toLowerCase() === (g || '').toLowerCase());
+    hint.textContent = !g ? 'Ha a faj már létezik, a fájlok hozzáadódnak mellé.' : !ep ? 'Add meg a faji jelzőt is (pl. „italicum").' : has ? `A(z) ${g} nemzetség már létezik – csak a faj kerül felvételre.` : `Új nemzetség jön létre: ${g}.`;
+  });
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault(); const btn = $('#q-go'), log = $('#q-log'); btn.disabled = true;
+    const say = t => { log.textContent = t; };
+    try {
+      const parts = $('#q-name').value.trim().split(/\s+/);
+      if (parts.length < 2) throw new Error('Add meg a nemzetséget és a faji jelzőt is (pl. „Gomphonema italicum").');
+      const gname = parts[0][0].toUpperCase() + parts[0].slice(1).toLowerCase(), epithet = parts[1].toLowerCase();
+      const o = readFields(form, { author:'text', data_status:'text', image_type:'text', view_type:'text', magnification:'text', photographer:'text', morph_group:'text', raphe_type:'text', trophic:'text', rarity:'text' });
+      const author = o.author || parts.slice(2).join(' ') || null;
+      const imgs = Array.from($('#q-imgs').files), model = $('#q-model').files[0];
+      let mext = null;
+      if (model) {   // ellenőrzés még a feltöltés előtt
+        mext = (model.name.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase();
+        if (!['stl', 'obj'].includes(mext)) throw new Error('Csak .stl vagy .obj modell tölthető fel.');
+        if (model.size > CONFIG.MAX_MODEL_MB * 1048576) throw new Error(`A modell ${bytes(model.size)} – a maximum ${CONFIG.MAX_MODEL_MB} MB. Egyszerűsítsd a hálót.`);
+        const head = new TextDecoder().decode(new Uint8Array(await model.slice(0, 200000).arrayBuffer()));
+        if (mext === 'obj' && !/^\s*v\s+-?[\d.]/m.test(head)) throw new Error('Az OBJ fájl nem tartalmaz csúcspontokat – érvénytelen.');
+      }
+      say('Nemzetség ellenőrzése…');
+      let g = (await listGenera()).find(x => x.name.toLowerCase() === gname.toLowerCase());
+      if (!g) { g = (await dq(S.sb.from('genera').insert({ name:gname, data_status:o.data_status || 'user_contributed' }).select('id,name').single())).data; invalidate(); }
+      say('Faj ellenőrzése…');
+      let sp = (await dq(S.sb.from('species').select('id').eq('genus_id', g.id).ilike('epithet', epithet).maybeSingle())).data, existed = !!sp;
+      if (!sp) {
+        sp = (await dq(S.sb.from('species').insert({ genus_id:g.id, epithet, author, data_status:o.data_status || 'user_contributed' }).select('id').single())).data;
+        const mg = o.morph_group || 'unknown';
+        await dq(S.sb.from('taxonomic_classifications').upsert({ species_id:sp.id, morph_group:mg, raphe_type:mg === 'pennate' ? o.raphe_type : null }, { onConflict:'species_id' }));
+        await dq(S.sb.from('ecological_data').upsert({ species_id:sp.id, trophic:o.trophic || 'unknown', rarity:o.rarity || 'unknown', habitat_types:checked(form, 'habitat_types'), environments:checked(form, 'environments') }, { onConflict:'species_id' }));
+      }
+      const sciname = gname + ' ' + epithet; let ok = 0, fail = 0;
+      const prof = existed ? await getProfile(sp.id) : null; let hasPrimary = !!(prof && prof.images.some(i => i.is_primary)), n0 = prof ? prof.images.length : 0;
+      for (let i = 0; i < imgs.length; i++) {
+        say(`Kép feltöltése: ${i + 1}/${imgs.length} – ${imgs[i].name}…`);
+        try {
+          const up = await saveImageFiles(sp.id, imgs[i], { compress:true });
+          try { await dq(S.sb.from('species_images').insert({ species_id:sp.id, title:`${sciname} – ${imgs[i].name.replace(/\.[^.]+$/, '')}`, image_type:o.image_type, view_type:o.view_type, magnification:o.magnification, photographer:o.photographer, ...up, is_primary:!hasPrimary, sort_order:n0 + i })); hasPrimary = true; ok++; }
+          catch (e) { await removeFiles(CONFIG.IMG_BUCKET, [up.storage_path, up.thumb_path]); throw e; }
+        } catch (e) { fail++; toast(`${imgs[i].name}: ${friendlyError(e)}`, 'err', 9000); }
+      }
+      let mok = false;
+      if (model) {
+        say(`3D modell feltöltése (${bytes(model.size)})…`);
+        const path = `${sp.id}/${Date.now().toString(36)}-${slug(model.name)}.${mext}`;
+        try { await uploadFile(CONFIG.MODEL_BUCKET, path, model, 'application/octet-stream');
+          try { await dq(S.sb.from('species_3d_models').insert({ species_id:sp.id, title:`${sciname} – 3D modell`, format:mext, storage_path:path, file_size_bytes:model.size })); mok = true; }
+          catch (e) { await removeFiles(CONFIG.MODEL_BUCKET, [path]); throw e; } }
+        catch (e) { toast('3D modell: ' + friendlyError(e), 'err', 9000); }
+      }
+      invalidate(); form.reset(); $('#q-hint').textContent = '';
+      log.innerHTML = _v(html`✔ ${existed ? 'Hozzáadva a meglévő fajhoz' : 'Új faj felvéve'}: <a href="#/species/${sp.id}"><i class="sci">${sciname}</i></a> · ${ok} kép${fail ? `, ${fail} sikertelen` : ''}${model ? (mok ? ', 3D modell' : ', a 3D modell nem sikerült') : ''} · <a href="#/admin/species/${sp.id}">részletes szerkesztés</a>`);
+      toast(existed ? 'A fájlok hozzáadva a meglévő fajhoz.' : 'Faj felvéve.');
+    } catch (e) { toast(friendlyError(e), 'err', 9000); say(''); }
+    btn.disabled = false;
+  });
 }
 
 /* ── Áttekintés + tárhelyfigyelés ── */
@@ -1685,10 +1768,10 @@ function usageBar(label, used, limit){
 }
 async function adminOverview(ctx){
   setTitle('Adminisztráció');
-  setMain(html`<div class="container"><div class="page-title"><h1>Adminisztráció</h1></div>${adminTabs('')}
+  setMain(html`<div class="container"><div class="page-title"><h1>Adminisztráció</h1></div>${adminTabs('overview')}
     <div class="stats" id="ad-stats"></div>
     <div class="section" style="padding-bottom:0"><h2>Tárhelyhasználat</h2><div id="ad-usage">${skeletons(1)}</div></div>
-    <div class="section"><h2>Gyors műveletek</h2><div class="row"><a class="btn primary" href="#/admin/genus/new">${ico('plus')} Új nemzetség</a><a class="btn primary" href="#/admin/species/new">${ico('plus')} Új faj</a><a class="btn" href="#/admin/species">Fajok kezelése (képek, 3D modellek)</a></div>
+    <div class="section"><h2>Gyors műveletek</h2><div class="row"><a class="btn primary" href="#/admin">${ico('upload')} Gyors felvétel</a><a class="btn" href="#/admin/genus/new">${ico('plus')} Új nemzetség</a><a class="btn primary" href="#/admin/species/new">${ico('plus')} Új faj</a><a class="btn" href="#/admin/species">Fajok kezelése (képek, 3D modellek)</a></div>
     <p class="muted" style="margin-top:16px;max-width:70ch">Képeket és 3D modelleket a faj szerkesztő oldalán tölthetsz fel („Média" szakasz). Feltöltéskor a képek automatikusan átméreteződnek és bélyegkép készül belőlük, hogy a Free csomag tárhelyét és sávszélességét kímélje.</p></div></div>`);
   getStats().then(s => { if (ctx.alive()) $('#ad-stats').innerHTML = _v([['Nemzetség', s.genera], ['Faj', s.species], ['Fénykép', s.images], ['3D modell', s.models]].map(([l, n]) => html`<div class="stat"><b>${fmtNum(n)}</b><span>${l}</span></div>`)); }).catch(() => {});
   try {
